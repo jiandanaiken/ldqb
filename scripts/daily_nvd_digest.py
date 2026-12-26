@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Email a digest of CVEs published by NVD in the previous 24 hours."""
+"""Build and optionally email a digest of CVEs published by NVD."""
 
+import argparse
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 import json
@@ -33,14 +34,12 @@ def fetch_cves(start_time, end_time):
     start_index = 0
 
     while True:
-        query = urlencode(
-            {
-                "pubStartDate": nvd_timestamp(start_time),
-                "pubEndDate": nvd_timestamp(end_time),
-                "startIndex": start_index,
-                "resultsPerPage": PAGE_SIZE,
-            }
-        )
+        query = urlencode({
+            "pubStartDate": nvd_timestamp(start_time),
+            "pubEndDate": nvd_timestamp(end_time),
+            "startIndex": start_index,
+            "resultsPerPage": PAGE_SIZE,
+        })
         request = Request(
             f"{NVD_ENDPOINT}?{query}",
             headers={"User-Agent": "ldqb-daily-cve-digest/1.0"},
@@ -90,7 +89,7 @@ def cve_description(cve):
     return "No description provided"
 
 
-def build_message(vulnerabilities, start_time, end_time, recipient, sender):
+def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=None):
     published = sorted(
         (item["cve"] for item in vulnerabilities),
         key=lambda cve: cve.get("published", ""),
@@ -99,8 +98,10 @@ def build_message(vulnerabilities, start_time, end_time, recipient, sender):
     day = end_time.strftime("%Y-%m-%d UTC")
     message = EmailMessage()
     message["Subject"] = f"Daily NVD CVE digest: {len(published)} new CVEs ({day})"
-    message["From"] = sender
-    message["To"] = recipient
+    if sender:
+        message["From"] = sender
+    if recipient:
+        message["To"] = recipient
 
     lines = [
         f"NVD vulnerabilities published between {start_time.isoformat()} and {end_time.isoformat()}.",
@@ -111,14 +112,12 @@ def build_message(vulnerabilities, start_time, end_time, recipient, sender):
         lines.append("No CVEs were published during this period.")
     for cve in published:
         cve_id = cve.get("id", "Unknown CVE")
-        lines.extend(
-            [
-                f"{cve_id} | Published: {cve.get('published', 'unknown')} | {cvss_summary(cve)}",
-                cve_description(cve),
-                f"https://nvd.nist.gov/vuln/detail/{cve_id}",
-                "",
-            ]
-        )
+        lines.extend([
+            f"{cve_id} | Published: {cve.get('published', 'unknown')} | {cvss_summary(cve)}",
+            cve_description(cve),
+            f"https://nvd.nist.gov/vuln/detail/{cve_id}",
+            "",
+        ])
     message.set_content("\n".join(lines))
     return message
 
@@ -140,17 +139,43 @@ def send_email(message, host, port, username, password):
 
 
 def main():
-    host = required_setting("SMTP_HOST")
-    port = int(required_setting("SMTP_PORT"))
-    username = required_setting("SMTP_USERNAME")
-    password = required_setting("SMTP_PASSWORD")
-    recipient = required_setting("ALERT_EMAIL")
-    sender = os.environ.get("SMTP_FROM", "").strip() or username
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--no-email", action="store_true")
+    parser.add_argument("--output-file")
+    args = parser.parse_args()
+
+    recipient = None
+    sender = None
+    host = None
+    port = None
+    username = None
+    password = None
+
+    if not args.no_email:
+        host = required_setting("SMTP_HOST")
+        port = int(required_setting("SMTP_PORT"))
+        username = required_setting("SMTP_USERNAME")
+        password = required_setting("SMTP_PASSWORD")
+        recipient = required_setting("ALERT_EMAIL")
+        sender = os.environ.get("SMTP_FROM", "").strip() or username
 
     end_time = datetime.now(timezone.utc)
     start_time = end_time - timedelta(hours=24)
     vulnerabilities = fetch_cves(start_time, end_time)
     message = build_message(vulnerabilities, start_time, end_time, recipient, sender)
+
+    if args.no_email:
+        if not args.output_file:
+            raise RuntimeError("--output-file is required with --no-email")
+        payload = {
+            "subject": message["Subject"],
+            "body": message.get_content(),
+        }
+        with open(args.output_file, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False)
+        print(f"Built NVD digest containing {len(vulnerabilities)} CVEs without sending email.")
+        return
+
     send_email(message, host, port, username, password)
     print(f"Sent NVD digest containing {len(vulnerabilities)} CVEs to {recipient}.")
 
