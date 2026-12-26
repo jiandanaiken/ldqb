@@ -1,17 +1,17 @@
-# Daily Windows Security Vulnerability Report
+# Windows 安全漏洞日报
 
-This repository runs daily at 09:00 UTC and emails CVEs published by NVD during the preceding 24 hours that NVD maps to an affected Microsoft Windows operating-system CPE. Each entry includes the affected Windows product, publication time, CVSS summary, description, and NVD reference. This does not include every vulnerability in third-party software that happens to run on Windows, and coverage depends on NVD product mappings. The workflow can also be started manually from the Actions tab.
+本仓库每天 09:00 UTC 运行，发送 NVD 在过去 24 小时内发布且映射到受影响 Microsoft Windows 操作系统 CPE 的 CVE。每条报告包含受影响的 Windows 产品、发布时间、CVSS 摘要、漏洞说明和 NVD 链接。本报告不包含所有可在 Windows 上运行的第三方软件漏洞，覆盖范围取决于 NVD 的产品映射。也可以从 Actions 页面手动运行工作流。
 
-## Configure email delivery
+## 邮件配置
 
-The SMTP credentials are maintained only in `jiandanaiken/kjrb`. This repository only needs a fine-grained personal access token that may dispatch repository events to `kjrb`.
+SMTP 凭据仅维护在 `jiandanaiken/kjrb`。本仓库只需要一个可向 `kjrb` 发送仓库事件的 Fine-grained personal access token。
 
-In **ldqb Settings → Secrets and variables → Actions**, create one repository secret:
+在 **ldqb Settings → Secrets and variables → Actions** 中创建以下仓库 Secret：
 
-| Secret | Description |
+| Secret | 说明 |
 | --- | --- |
-| `KJRB_DISPATCH_TOKEN` | A fine-grained or classic PAT with permission to dispatch repository events to `jiandanaiken/kjrb` |
+| `KJRB_DISPATCH_TOKEN` | 有权限向 `jiandanaiken/kjrb` 发送仓库事件的 Fine-grained 或 classic PAT |
 
-Do not add `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, or `SMTP_FROM` in this repository.
+请勿在本仓库添加 `SMTP_HOST`、`SMTP_PORT`、`SMTP_USERNAME`、`SMTP_PASSWORD` 或 `SMTP_FROM`。
 
-The central relay uses `kjrb` repository secrets `SENDER_EMAIL`, `SMTP_PASSWORD`, and `TARGET_EMAIL`. The recipient in `ldqb` can be changed by updating `TARGET_EMAIL` only in `kjrb`.
+中央邮件中继使用 `kjrb` 仓库中的 Secrets：`SENDER_EMAIL`、`SMTP_PASSWORD` 和 `TARGET_EMAIL`。如需更改 `ldqb` 的收件地址，只需在 `kjrb` 中更新 `TARGET_EMAIL`。
