@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and optionally email a digest of CVEs published by NVD."""
+"""Build and optionally email a digest of Windows CVEs published by NVD."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -42,7 +42,7 @@ def fetch_cves(start_time, end_time):
         })
         request = Request(
             f"{NVD_ENDPOINT}?{query}",
-            headers={"User-Agent": "ldqb-daily-cve-digest/1.0"},
+            headers={"User-Agent": "ldqb-windows-cve-digest/1.0"},
         )
 
         for attempt in range(4):
@@ -65,6 +65,45 @@ def fetch_cves(start_time, end_time):
         if start_index >= total_results or not payload["vulnerabilities"]:
             return vulnerabilities
         time.sleep(6)
+
+
+def iter_cpe_matches(value):
+    if isinstance(value, dict):
+        for match in value.get("cpeMatch", []):
+            if isinstance(match, dict):
+                yield match
+        for key, child in value.items():
+            if key != "cpeMatch":
+                yield from iter_cpe_matches(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from iter_cpe_matches(child)
+
+
+def windows_products(vulnerability):
+    products = set()
+    configurations = vulnerability.get("cve", {}).get("configurations", [])
+    for match in iter_cpe_matches(configurations):
+        if match.get("vulnerable") is not True:
+            continue
+        criteria = match.get("criteria") or match.get("cpe23Uri", "")
+        parts = criteria.split(":")
+        if (
+            len(parts) > 4
+            and parts[0:4] == ["cpe", "2.3", "o", "microsoft"]
+            and parts[4].startswith("windows")
+        ):
+            products.add(parts[4].replace("_", " ").title())
+    return sorted(products)
+
+
+def filter_windows_vulnerabilities(vulnerabilities):
+    filtered = []
+    for vulnerability in vulnerabilities:
+        products = windows_products(vulnerability)
+        if products:
+            filtered.append({**vulnerability, "windows_products": products})
+    return filtered
 
 
 def cvss_summary(cve):
@@ -91,29 +130,33 @@ def cve_description(cve):
 
 def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=None):
     published = sorted(
-        (item["cve"] for item in vulnerabilities),
-        key=lambda cve: cve.get("published", ""),
+        vulnerabilities,
+        key=lambda item: item["cve"].get("published", ""),
         reverse=True,
     )
     day = end_time.strftime("%Y-%m-%d UTC")
     message = EmailMessage()
-    message["Subject"] = f"Daily NVD CVE digest: {len(published)} new CVEs ({day})"
+    message["Subject"] = f"Windows Security Vulnerability Report: {len(published)} CVEs ({day})"
     if sender:
         message["From"] = sender
     if recipient:
         message["To"] = recipient
 
     lines = [
-        f"NVD vulnerabilities published between {start_time.isoformat()} and {end_time.isoformat()}.",
-        f"Total: {len(published)} CVEs.",
+        "Microsoft Windows operating-system vulnerabilities published by NVD during the previous 24 hours.",
+        "Scope: CVEs mapped by NVD to an affected Microsoft Windows OS product; this is not a list of all software that runs on Windows.",
+        f"Period: {start_time.isoformat()} to {end_time.isoformat()}.",
+        f"Total: {len(published)} Windows CVEs.",
         "",
     ]
     if not published:
-        lines.append("No CVEs were published during this period.")
-    for cve in published:
+        lines.append("No Microsoft Windows OS CVEs mapped by NVD were found in this period.")
+    for item in published:
+        cve = item["cve"]
         cve_id = cve.get("id", "Unknown CVE")
         lines.extend([
             f"{cve_id} | Published: {cve.get('published', 'unknown')} | {cvss_summary(cve)}",
+            f"Affected Windows products: {', '.join(item['windows_products'])}",
             cve_description(cve),
             f"https://nvd.nist.gov/vuln/detail/{cve_id}",
             "",
@@ -161,7 +204,7 @@ def main():
 
     end_time = datetime.now(timezone.utc)
     start_time = end_time - timedelta(hours=24)
-    vulnerabilities = fetch_cves(start_time, end_time)
+    vulnerabilities = filter_windows_vulnerabilities(fetch_cves(start_time, end_time))
     message = build_message(vulnerabilities, start_time, end_time, recipient, sender)
 
     if args.no_email:
@@ -173,11 +216,11 @@ def main():
         }
         with open(args.output_file, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False)
-        print(f"Built NVD digest containing {len(vulnerabilities)} CVEs without sending email.")
+        print(f"Built Windows CVE digest containing {len(vulnerabilities)} CVEs without sending email.")
         return
 
     send_email(message, host, port, username, password)
-    print(f"Sent NVD digest containing {len(vulnerabilities)} CVEs to {recipient}.")
+    print(f"Sent Windows CVE digest containing {len(vulnerabilities)} CVEs to {recipient}.")
 
 
 if __name__ == "__main__":
