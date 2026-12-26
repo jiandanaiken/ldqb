@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and optionally email a Chinese digest of Windows CVEs published by NVD."""
+"""Build and optionally email a Chinese digest of Windows and .NET CVEs from NVD."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -80,7 +80,7 @@ def iter_cpe_matches(value):
             yield from iter_cpe_matches(child)
 
 
-def windows_products(vulnerability):
+def affected_products(vulnerability):
     products = set()
     configurations = vulnerability.get("cve", {}).get("configurations", [])
     for match in iter_cpe_matches(configurations):
@@ -88,21 +88,26 @@ def windows_products(vulnerability):
             continue
         criteria = match.get("criteria") or match.get("cpe23Uri", "")
         parts = criteria.split(":")
-        if (
-            len(parts) > 4
-            and parts[0:4] == ["cpe", "2.3", "o", "microsoft"]
-            and parts[4].startswith("windows")
-        ):
-            products.add(parts[4].replace("_", " ").title())
+        if len(parts) < 6 or parts[:2] != ["cpe", "2.3"] or parts[3] != "microsoft":
+            continue
+
+        part, product, version = parts[2], parts[4], parts[5]
+        if part == "o" and product.startswith("windows"):
+            products.add(product.replace("_", " ").title())
+        elif part == "a" and product in {".net_framework", "dotnet"}:
+            label = ".NET Framework" if product == ".net_framework" else ".NET"
+            if version not in {"*", "-"}:
+                label = f"{label} {version}"
+            products.add(label)
     return sorted(products)
 
 
-def filter_windows_vulnerabilities(vulnerabilities):
+def filter_relevant_vulnerabilities(vulnerabilities):
     filtered = []
     for vulnerability in vulnerabilities:
-        products = windows_products(vulnerability)
+        products = affected_products(vulnerability)
         if products:
-            filtered.append({**vulnerability, "windows_products": products})
+            filtered.append({**vulnerability, "affected_products": products})
     return filtered
 
 
@@ -140,27 +145,27 @@ def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=
     )
     day = end_time.strftime("%Y-%m-%d UTC")
     message = EmailMessage()
-    message["Subject"] = f"Windows 安全漏洞日报：{len(published)} 个漏洞（{day}）"
+    message["Subject"] = f"Windows 与 .NET 安全漏洞日报：{len(published)} 个漏洞（{day}）"
     if sender:
         message["From"] = sender
     if recipient:
         message["To"] = recipient
 
     lines = [
-        "以下为 NVD 在过去 24 小时内发布、影响 Microsoft Windows 操作系统的漏洞。",
-        "范围说明：仅包含 NVD 映射到受影响 Windows 操作系统产品的 CVE；不代表所有可在 Windows 上运行的软件漏洞。",
+        "以下为 NVD 在过去 24 小时内发布、影响 Microsoft Windows 操作系统或 Microsoft .NET 产品的漏洞。",
+        "范围说明：包含 NVD 映射到受影响 Windows 操作系统、.NET Framework 或 .NET 产品的 CVE；不代表所有可在 Windows 上运行的第三方软件漏洞。",
         f"统计时间：{start_time.isoformat()} 至 {end_time.isoformat()}。",
-        f"漏洞数量：{len(published)} 个 Windows 漏洞。",
+        f"漏洞数量：{len(published)} 个 Windows/.NET 漏洞。",
         "",
     ]
     if not published:
-        lines.append("此时间段内未发现 NVD 映射到 Microsoft Windows 操作系统的 CVE。")
+        lines.append("此时间段内未发现 NVD 映射到 Microsoft Windows 或 .NET 产品的 CVE。")
     for item in published:
         cve = item["cve"]
         cve_id = cve.get("id", "Unknown CVE")
         lines.extend([
             f"{cve_id} | 发布时间：{cve.get('published', '未知')} | {cvss_summary(cve)}",
-            f"受影响的 Windows 产品：{', '.join(item['windows_products'])}",
+            f"受影响产品：{', '.join(item['affected_products'])}",
             cve_description(cve),
             f"NVD 详情：https://nvd.nist.gov/vuln/detail/{cve_id}",
             "",
@@ -208,7 +213,7 @@ def main():
 
     end_time = datetime.now(timezone.utc)
     start_time = end_time - timedelta(hours=24)
-    vulnerabilities = filter_windows_vulnerabilities(fetch_cves(start_time, end_time))
+    vulnerabilities = filter_relevant_vulnerabilities(fetch_cves(start_time, end_time))
     message = build_message(vulnerabilities, start_time, end_time, recipient, sender)
 
     if args.no_email:
@@ -220,11 +225,11 @@ def main():
         }
         with open(args.output_file, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False)
-        print(f"已生成 Windows 漏洞日报（{len(vulnerabilities)} 个漏洞），未发送邮件。")
+        print(f"已生成 Windows/.NET 漏洞日报（{len(vulnerabilities)} 个漏洞），未发送邮件。")
         return
 
     send_email(message, host, port, username, password)
-    print(f"已向 {recipient} 发送 Windows 漏洞日报（{len(vulnerabilities)} 个漏洞）。")
+    print(f"已向 {recipient} 发送 Windows/.NET 漏洞日报（{len(vulnerabilities)} 个漏洞）。")
 
 
 if __name__ == "__main__":
