@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and optionally email a digest of Windows CVEs published by NVD."""
+"""Build and optionally email a Chinese digest of Windows CVEs published by NVD."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -114,18 +114,22 @@ def cvss_summary(cve):
             score = entries[0].get("cvssData", {}).get("baseScore")
             severity = entries[0].get("cvssData", {}).get("baseSeverity")
             if score is not None:
-                return f"CVSS {score}" + (f" ({severity})" if severity else "")
-    return "CVSS not provided"
+                severity_zh = {"LOW": "低危", "MEDIUM": "中危", "HIGH": "高危", "CRITICAL": "严重"}.get(severity, severity)
+                return f"CVSS {score}" + (f"（{severity_zh}）" if severity_zh else "")
+    return "未提供 CVSS 评分"
 
 
 def cve_description(cve):
     descriptions = cve.get("descriptions", [])
     for description in descriptions:
+        if description.get("lang") == "zh":
+            return description.get("value", "未提供漏洞说明")
+    for description in descriptions:
         if description.get("lang") == "en":
-            return description.get("value", "No English description provided")
+            return description.get("value", "未提供英文漏洞说明")
     if descriptions:
-        return descriptions[0].get("value", "No description provided")
-    return "No description provided"
+        return descriptions[0].get("value", "未提供漏洞说明")
+    return "未提供漏洞说明"
 
 
 def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=None):
@@ -136,29 +140,29 @@ def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=
     )
     day = end_time.strftime("%Y-%m-%d UTC")
     message = EmailMessage()
-    message["Subject"] = f"Windows Security Vulnerability Report: {len(published)} CVEs ({day})"
+    message["Subject"] = f"Windows 安全漏洞日报：{len(published)} 个漏洞（{day}）"
     if sender:
         message["From"] = sender
     if recipient:
         message["To"] = recipient
 
     lines = [
-        "Microsoft Windows operating-system vulnerabilities published by NVD during the previous 24 hours.",
-        "Scope: CVEs mapped by NVD to an affected Microsoft Windows OS product; this is not a list of all software that runs on Windows.",
-        f"Period: {start_time.isoformat()} to {end_time.isoformat()}.",
-        f"Total: {len(published)} Windows CVEs.",
+        "以下为 NVD 在过去 24 小时内发布、影响 Microsoft Windows 操作系统的漏洞。",
+        "范围说明：仅包含 NVD 映射到受影响 Windows 操作系统产品的 CVE；不代表所有可在 Windows 上运行的软件漏洞。",
+        f"统计时间：{start_time.isoformat()} 至 {end_time.isoformat()}。",
+        f"漏洞数量：{len(published)} 个 Windows 漏洞。",
         "",
     ]
     if not published:
-        lines.append("No Microsoft Windows OS CVEs mapped by NVD were found in this period.")
+        lines.append("此时间段内未发现 NVD 映射到 Microsoft Windows 操作系统的 CVE。")
     for item in published:
         cve = item["cve"]
         cve_id = cve.get("id", "Unknown CVE")
         lines.extend([
-            f"{cve_id} | Published: {cve.get('published', 'unknown')} | {cvss_summary(cve)}",
-            f"Affected Windows products: {', '.join(item['windows_products'])}",
+            f"{cve_id} | 发布时间：{cve.get('published', '未知')} | {cvss_summary(cve)}",
+            f"受影响的 Windows 产品：{', '.join(item['windows_products'])}",
             cve_description(cve),
-            f"https://nvd.nist.gov/vuln/detail/{cve_id}",
+            f"NVD 详情：https://nvd.nist.gov/vuln/detail/{cve_id}",
             "",
         ])
     message.set_content("\n".join(lines))
@@ -216,16 +220,16 @@ def main():
         }
         with open(args.output_file, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False)
-        print(f"Built Windows CVE digest containing {len(vulnerabilities)} CVEs without sending email.")
+        print(f"已生成 Windows 漏洞日报（{len(vulnerabilities)} 个漏洞），未发送邮件。")
         return
 
     send_email(message, host, port, username, password)
-    print(f"Sent Windows CVE digest containing {len(vulnerabilities)} CVEs to {recipient}.")
+    print(f"已向 {recipient} 发送 Windows 漏洞日报（{len(vulnerabilities)} 个漏洞）。")
 
 
 if __name__ == "__main__":
     try:
         main()
     except (RuntimeError, ValueError) as error:
-        print(f"Error: {error}", file=sys.stderr)
+        print(f"错误：{error}", file=sys.stderr)
         sys.exit(1)
