@@ -1,6 +1,6 @@
-# Daily NVD CVE digest
+# Daily Windows Security Vulnerability Report
 
-This repository contains a GitHub Actions workflow that runs daily at 09:00 UTC and sends a digest of CVEs published by NVD during the preceding 24 hours. It can also be started manually from the Actions tab.
+This repository runs daily at 09:00 UTC and emails CVEs published by NVD during the preceding 24 hours that NVD maps to an affected Microsoft Windows operating-system CPE. Each entry includes the affected Windows product, publication time, CVSS summary, description, and NVD reference. This does not include every vulnerability in third-party software that happens to run on Windows, and coverage depends on NVD product mappings. The workflow can also be started manually from the Actions tab.
 
 ## Configure email delivery
 
@@ -10,7 +10,7 @@ In **ldqb Settings → Secrets and variables → Actions**, create one repositor
 
 | Secret | Description |
 | --- | --- |
-| `KJRB_DISPATCH_TOKEN` | A fine-grained or classic PAT with permission to dispatch Actions events to `jiandanaiken/kjrb` |
+| `KJRB_DISPATCH_TOKEN` | A fine-grained or classic PAT with permission to dispatch repository events to `jiandanaiken/kjrb` |
 
 Do not add `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, or `SMTP_FROM` in this repository.
 
