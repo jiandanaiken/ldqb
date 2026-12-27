@@ -2,6 +2,7 @@
 """Build and optionally email a Chinese digest of Windows and .NET CVEs from NVD."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 import json
@@ -188,9 +189,9 @@ def translate_to_chinese(text):
             f"{TRANSLATION_ENDPOINT}?{query}",
             headers={"User-Agent": "Mozilla/5.0 (compatible; ldqb-cve-digest/1.0)"},
         )
-        for attempt in range(3):
+        for attempt in range(2):
             try:
-                with urlopen(request, timeout=30) as response:
+                with urlopen(request, timeout=10) as response:
                     payload = json.load(response)
                 translated = "".join(segment[0] for segment in payload[0] if segment and segment[0])
                 if not translated:
@@ -198,13 +199,13 @@ def translate_to_chinese(text):
                 translated_chunks.append(translated)
                 break
             except HTTPError as error:
-                if error.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                if error.code not in (429, 500, 502, 503, 504) or attempt == 1:
                     raise TranslationError(f"translation service returned HTTP {error.code}") from error
-                time.sleep(2**attempt)
+                time.sleep(1)
             except (URLError, TimeoutError) as error:
-                if attempt == 2:
+                if attempt == 1:
                     raise TranslationError(f"translation service request failed: {error}") from error
-                time.sleep(2**attempt)
+                time.sleep(1)
             except (json.JSONDecodeError, IndexError, TypeError) as error:
                 raise TranslationError("translation service returned an invalid response") from error
     return " ".join(translated_chunks)
@@ -274,7 +275,13 @@ def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=
     ]
     if not published:
         lines.append("此时间段内没有满足 CVSS 阈值或 CISA KEV 条件的 CVE。")
-    for item in published:
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        descriptions = list(executor.map(
+            cve_description,
+            [item["cve"] for item in published],
+        ))
+
+    for item, description in zip(published, descriptions):
         cve = item["cve"]
         cve_id = cve.get("id", "Unknown CVE")
         product_line = (
@@ -286,7 +293,7 @@ def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=
             f"{cve_id} | 发布时间：{cve.get('published', '未知')} | {cvss_summary(cve)}",
             "已列入 CISA KEV：是" if item["is_kev"] else "已列入 CISA KEV：否",
             product_line,
-            cve_description(cve),
+            description,
             f"NVD 详情：https://nvd.nist.gov/vuln/detail/{cve_id}",
         ])
         reference_links, omitted_count = cve_reference_links(cve)
