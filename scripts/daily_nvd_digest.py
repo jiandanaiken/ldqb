@@ -180,6 +180,25 @@ def cve_description(cve):
     return "未提供漏洞说明"
 
 
+def cve_reference_links(cve, limit=5):
+    references = cve.get("references", [])
+    references = sorted(
+        references,
+        key=lambda reference: not any(
+            tag in {"Vendor Advisory", "Third Party Advisory", "Patch"}
+            for tag in reference.get("tags", [])
+        ),
+    )
+    links = []
+    seen = set()
+    for reference in references:
+        url = reference.get("url")
+        if url and url not in seen:
+            seen.add(url)
+            links.append(url)
+    return links[:limit], max(0, len(links) - limit)
+
+
 def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=None):
     published = sorted(
         vulnerabilities,
@@ -210,14 +229,25 @@ def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=
     for item in published:
         cve = item["cve"]
         cve_id = cve.get("id", "Unknown CVE")
+        product_line = (
+            f"受影响产品：{', '.join(item['affected_products'])}"
+            if item["affected_products"]
+            else "受影响产品：NVD 未提供产品映射，请查看以下厂商公告或补丁链接确认。"
+        )
         lines.extend([
             f"{cve_id} | 发布时间：{cve.get('published', '未知')} | {cvss_summary(cve)}",
             "已列入 CISA KEV：是" if item["is_kev"] else "已列入 CISA KEV：否",
-            f"受影响产品：{', '.join(item['affected_products']) if item['affected_products'] else 'NVD 未提供产品映射'}",
+            product_line,
             cve_description(cve),
             f"NVD 详情：https://nvd.nist.gov/vuln/detail/{cve_id}",
-            "",
         ])
+        reference_links, omitted_count = cve_reference_links(cve)
+        if reference_links:
+            lines.append("厂商/补丁及其他参考链接：")
+            lines.extend(reference_links)
+            if omitted_count:
+                lines.append(f"另有 {omitted_count} 个参考链接，见 NVD 详情页。")
+        lines.append("")
     message.set_content("\n".join(lines))
     return message
 
