@@ -1,6 +1,6 @@
-# Windows 与 .NET 安全漏洞日报
+# 高危与已知遭利用漏洞日报
 
-本仓库每天 09:00 UTC 运行，发送 NVD 在过去 24 小时内发布且映射到受影响 Microsoft Windows 操作系统、.NET Framework 或 .NET 产品的 CVE。仅当 CVSS 评分不低于 7.0，或 CVE 已列入 CISA KEV（已知遭利用漏洞目录）时，才会收录。每条报告包含受影响产品、发布时间、CVSS 摘要、CISA KEV 状态、漏洞说明和 NVD 链接。报告范围取决于 NVD 的产品映射，不包含所有可在 Windows 上运行的第三方软件漏洞。也可以从 Actions 页面手动运行工作流。
+本仓库每天 09:00 UTC 运行，报告 NVD 在过去 24 小时内发布的各类产品 CVE，不限定 Windows 或 .NET。收录条件为 **CVSS ≥ 7.0，或列入 CISA KEV（已知遭利用漏洞目录）**；已列入 KEV 的漏洞即使 CVSS 较低或缺少评分也会收录。报告按 KEV 优先、再按 CVSS 从高到低排序，并包含受影响产品、发布时间、CVSS 摘要、KEV 状态、漏洞说明和 NVD 链接。也可以从 Actions 页面手动运行工作流。
 
 ## 邮件配置
 
