@@ -10,6 +10,7 @@ import smtplib
 import ssl
 import sys
 import time
+import textwrap
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -18,6 +19,7 @@ NVD_ENDPOINT = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 CISA_KEV_ENDPOINT = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 PAGE_SIZE = 2000
 MINIMUM_CVSS = 7.0
+TRANSLATION_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
 
 
 def required_setting(name):
@@ -167,6 +169,47 @@ def cvss_summary(cve):
     return "未提供 CVSS 评分"
 
 
+class TranslationError(Exception):
+    pass
+
+
+def translate_to_chinese(text):
+    chunks = textwrap.wrap(text, width=800, break_long_words=False, break_on_hyphens=False)
+    translated_chunks = []
+    for chunk in chunks:
+        query = urlencode({
+            "client": "gtx",
+            "sl": "en",
+            "tl": "zh-CN",
+            "dt": "t",
+            "q": chunk,
+        })
+        request = Request(
+            f"{TRANSLATION_ENDPOINT}?{query}",
+            headers={"User-Agent": "Mozilla/5.0 (compatible; ldqb-cve-digest/1.0)"},
+        )
+        for attempt in range(3):
+            try:
+                with urlopen(request, timeout=30) as response:
+                    payload = json.load(response)
+                translated = "".join(segment[0] for segment in payload[0] if segment and segment[0])
+                if not translated:
+                    raise TranslationError("translation service returned empty text")
+                translated_chunks.append(translated)
+                break
+            except HTTPError as error:
+                if error.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                    raise TranslationError(f"translation service returned HTTP {error.code}") from error
+                time.sleep(2**attempt)
+            except (URLError, TimeoutError) as error:
+                if attempt == 2:
+                    raise TranslationError(f"translation service request failed: {error}") from error
+                time.sleep(2**attempt)
+            except (json.JSONDecodeError, IndexError, TypeError) as error:
+                raise TranslationError("translation service returned an invalid response") from error
+    return " ".join(translated_chunks)
+
+
 def cve_description(cve):
     descriptions = cve.get("descriptions", [])
     for description in descriptions:
@@ -174,7 +217,12 @@ def cve_description(cve):
             return description.get("value", "未提供漏洞说明")
     for description in descriptions:
         if description.get("lang") == "en":
-            return description.get("value", "未提供英文漏洞说明")
+            original = description.get("value", "未提供英文漏洞说明")
+            try:
+                return f"漏洞说明（机器翻译）：{translate_to_chinese(original)}"
+            except TranslationError as error:
+                print(f"警告：CVE 描述翻译失败，将显示英文原文：{error}", file=sys.stderr)
+                return f"漏洞说明翻译暂不可用，以下为英文原文：{original}"
     if descriptions:
         return descriptions[0].get("value", "未提供漏洞说明")
     return "未提供漏洞说明"
