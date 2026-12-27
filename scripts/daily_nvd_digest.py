@@ -15,7 +15,9 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 NVD_ENDPOINT = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+CISA_KEV_ENDPOINT = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 PAGE_SIZE = 2000
+MINIMUM_CVSS = 7.0
 
 
 def required_setting(name):
@@ -67,6 +69,30 @@ def fetch_cves(start_time, end_time):
         time.sleep(6)
 
 
+def fetch_kev_ids():
+    request = Request(
+        CISA_KEV_ENDPOINT,
+        headers={"User-Agent": "ldqb-windows-cve-digest/1.0"},
+    )
+    for attempt in range(4):
+        try:
+            with urlopen(request, timeout=45) as response:
+                catalog = json.load(response)
+            return {
+                item["cveID"]
+                for item in catalog["vulnerabilities"]
+                if item.get("cveID")
+            }
+        except HTTPError as error:
+            if error.code not in (429, 500, 502, 503, 504) or attempt == 3:
+                raise RuntimeError(f"CISA KEV catalog request failed with HTTP {error.code}") from error
+            time.sleep(5 * (2**attempt))
+        except URLError as error:
+            if attempt == 3:
+                raise RuntimeError(f"CISA KEV catalog request failed: {error.reason}") from error
+            time.sleep(5 * (2**attempt))
+
+
 def iter_cpe_matches(value):
     if isinstance(value, dict):
         for match in value.get("cpeMatch", []):
@@ -102,25 +128,48 @@ def affected_products(vulnerability):
     return sorted(products)
 
 
-def filter_relevant_vulnerabilities(vulnerabilities):
+def cvss_score(cve):
+    scores = []
+    for entries in cve.get("metrics", {}).values():
+        for entry in entries:
+            score = entry.get("cvssData", {}).get("baseScore")
+            if score is not None:
+                scores.append(float(score))
+    return max(scores, default=None)
+
+
+def filter_relevant_vulnerabilities(vulnerabilities, kev_ids):
     filtered = []
     for vulnerability in vulnerabilities:
         products = affected_products(vulnerability)
-        if products:
-            filtered.append({**vulnerability, "affected_products": products})
+        if not products:
+            continue
+        cve = vulnerability.get("cve", {})
+        score = cvss_score(cve)
+        is_kev = cve.get("id") in kev_ids
+        if is_kev or (score is not None and score >= MINIMUM_CVSS):
+            filtered.append({
+                **vulnerability,
+                "affected_products": products,
+                "cvss_score": score,
+                "is_kev": is_kev,
+            })
     return filtered
 
 
 def cvss_summary(cve):
-    metrics = cve.get("metrics", {})
-    for metric_name in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
-        entries = metrics.get(metric_name, [])
-        if entries:
-            score = entries[0].get("cvssData", {}).get("baseScore")
-            severity = entries[0].get("cvssData", {}).get("baseSeverity")
-            if score is not None:
-                severity_zh = {"LOW": "低危", "MEDIUM": "中危", "HIGH": "高危", "CRITICAL": "严重"}.get(severity, severity)
-                return f"CVSS {score}" + (f"（{severity_zh}）" if severity_zh else "")
+    score = cvss_score(cve)
+    if score is not None:
+        severity = None
+        for entries in cve.get("metrics", {}).values():
+            for entry in entries:
+                if entry.get("cvssData", {}).get("baseScore") == score:
+                    severity = entry.get("cvssData", {}).get("baseSeverity")
+                    break
+            if severity:
+                break
+        severity_zh = {"LOW": "低危", "MEDIUM": "中危", "HIGH": "高危", "CRITICAL": "严重"}.get(severity, severity)
+        return f"CVSS {score:g}" + (f"（{severity_zh}）" if severity_zh else "")
     return "未提供 CVSS 评分"
 
 
@@ -154,6 +203,7 @@ def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=
     lines = [
         "以下为 NVD 在过去 24 小时内发布、影响 Microsoft Windows 操作系统或 Microsoft .NET 产品的漏洞。",
         "范围说明：包含 NVD 映射到受影响 Windows 操作系统、.NET Framework 或 .NET 产品的 CVE；不代表所有可在 Windows 上运行的第三方软件漏洞。",
+        f"收录条件：CVSS ≥ {MINIMUM_CVSS:.1f}，或已列入 CISA KEV（已知遭利用漏洞目录）。",
         f"统计时间：{start_time.isoformat()} 至 {end_time.isoformat()}。",
         f"漏洞数量：{len(published)} 个 Windows/.NET 漏洞。",
         "",
@@ -165,6 +215,7 @@ def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=
         cve_id = cve.get("id", "Unknown CVE")
         lines.extend([
             f"{cve_id} | 发布时间：{cve.get('published', '未知')} | {cvss_summary(cve)}",
+            "已列入 CISA KEV：是" if item["is_kev"] else "已列入 CISA KEV：否",
             f"受影响产品：{', '.join(item['affected_products'])}",
             cve_description(cve),
             f"NVD 详情：https://nvd.nist.gov/vuln/detail/{cve_id}",
@@ -213,7 +264,11 @@ def main():
 
     end_time = datetime.now(timezone.utc)
     start_time = end_time - timedelta(hours=24)
-    vulnerabilities = filter_relevant_vulnerabilities(fetch_cves(start_time, end_time))
+    kev_ids = fetch_kev_ids()
+    vulnerabilities = filter_relevant_vulnerabilities(
+        fetch_cves(start_time, end_time),
+        kev_ids,
+    )
     message = build_message(vulnerabilities, start_time, end_time, recipient, sender)
 
     if args.no_email:
