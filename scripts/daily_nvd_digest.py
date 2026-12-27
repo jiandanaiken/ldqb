@@ -114,17 +114,14 @@ def affected_products(vulnerability):
             continue
         criteria = match.get("criteria") or match.get("cpe23Uri", "")
         parts = criteria.split(":")
-        if len(parts) < 6 or parts[:2] != ["cpe", "2.3"] or parts[3] != "microsoft":
+        if len(parts) < 6 or parts[:2] != ["cpe", "2.3"]:
             continue
 
-        part, product, version = parts[2], parts[4], parts[5]
-        if part == "o" and product.startswith("windows"):
-            products.add(product.replace("_", " ").title())
-        elif part == "a" and product in {".net_framework", "dotnet"}:
-            label = ".NET Framework" if product == ".net_framework" else ".NET"
-            if version not in {"*", "-"}:
-                label = f"{label} {version}"
-            products.add(label)
+        vendor, product, version = parts[3:6]
+        label = f"{vendor.replace('_', ' ')}: {product.replace('_', ' ')}"
+        if version not in {"*", "-"}:
+            label = f"{label} {version}"
+        products.add(label)
     return sorted(products)
 
 
@@ -141,16 +138,13 @@ def cvss_score(cve):
 def filter_relevant_vulnerabilities(vulnerabilities, kev_ids):
     filtered = []
     for vulnerability in vulnerabilities:
-        products = affected_products(vulnerability)
-        if not products:
-            continue
         cve = vulnerability.get("cve", {})
         score = cvss_score(cve)
         is_kev = cve.get("id") in kev_ids
         if is_kev or (score is not None and score >= MINIMUM_CVSS):
             filtered.append({
                 **vulnerability,
-                "affected_products": products,
+                "affected_products": affected_products(vulnerability),
                 "cvss_score": score,
                 "is_kev": is_kev,
             })
@@ -189,34 +183,37 @@ def cve_description(cve):
 def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=None):
     published = sorted(
         vulnerabilities,
-        key=lambda item: item["cve"].get("published", ""),
+        key=lambda item: (
+            item["is_kev"],
+            item["cvss_score"] or 0,
+            item["cve"].get("published", ""),
+        ),
         reverse=True,
     )
     day = end_time.strftime("%Y-%m-%d UTC")
     message = EmailMessage()
-    message["Subject"] = f"Windows 与 .NET 安全漏洞日报：{len(published)} 个漏洞（{day}）"
+    message["Subject"] = f"高危与已知遭利用漏洞日报：{len(published)} 个漏洞（{day}）"
     if sender:
         message["From"] = sender
     if recipient:
         message["To"] = recipient
 
     lines = [
-        "以下为 NVD 在过去 24 小时内发布、影响 Microsoft Windows 操作系统或 Microsoft .NET 产品的漏洞。",
-        "范围说明：包含 NVD 映射到受影响 Windows 操作系统、.NET Framework 或 .NET 产品的 CVE；不代表所有可在 Windows 上运行的第三方软件漏洞。",
-        f"收录条件：CVSS ≥ {MINIMUM_CVSS:.1f}，或已列入 CISA KEV（已知遭利用漏洞目录）。",
+        "以下为 NVD 在过去 24 小时内发布的各类产品漏洞，不限定 Windows 或 .NET。",
+        f"收录条件：CVSS ≥ {MINIMUM_CVSS:.1f}，或已列入 CISA KEV（已知遭利用漏洞目录）；按 KEV 优先、再按 CVSS 从高到低排序。",
         f"统计时间：{start_time.isoformat()} 至 {end_time.isoformat()}。",
-        f"漏洞数量：{len(published)} 个 Windows/.NET 漏洞。",
+        f"漏洞数量：{len(published)} 个。",
         "",
     ]
     if not published:
-        lines.append("此时间段内未发现 NVD 映射到 Microsoft Windows 或 .NET 产品的 CVE。")
+        lines.append("此时间段内没有满足 CVSS 阈值或 CISA KEV 条件的 CVE。")
     for item in published:
         cve = item["cve"]
         cve_id = cve.get("id", "Unknown CVE")
         lines.extend([
             f"{cve_id} | 发布时间：{cve.get('published', '未知')} | {cvss_summary(cve)}",
             "已列入 CISA KEV：是" if item["is_kev"] else "已列入 CISA KEV：否",
-            f"受影响产品：{', '.join(item['affected_products'])}",
+            f"受影响产品：{', '.join(item['affected_products']) if item['affected_products'] else 'NVD 未提供产品映射'}",
             cve_description(cve),
             f"NVD 详情：https://nvd.nist.gov/vuln/detail/{cve_id}",
             "",
@@ -280,11 +277,11 @@ def main():
         }
         with open(args.output_file, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False)
-        print(f"已生成 Windows/.NET 漏洞日报（{len(vulnerabilities)} 个漏洞），未发送邮件。")
+        print(f"已生成风险等级与 KEV 漏洞日报（{len(vulnerabilities)} 个漏洞），未发送邮件。")
         return
 
     send_email(message, host, port, username, password)
-    print(f"已向 {recipient} 发送 Windows/.NET 漏洞日报（{len(vulnerabilities)} 个漏洞）。")
+    print(f"已向 {recipient} 发送风险等级与 KEV 漏洞日报（{len(vulnerabilities)} 个漏洞）。")
 
 
 if __name__ == "__main__":
