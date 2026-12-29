@@ -248,7 +248,7 @@ def cve_reference_links(cve, limit=5):
     return links[:limit], max(0, len(links) - limit)
 
 
-def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=None):
+def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=None, compact=False):
     published = sorted(
         vulnerabilities,
         key=lambda item: (
@@ -275,11 +275,14 @@ def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=
     ]
     if not published:
         lines.append("此时间段内没有满足 CVSS 阈值或 CISA KEV 条件的 CVE。")
-    with ThreadPoolExecutor(max_workers=8) as executor:
-        descriptions = list(executor.map(
-            cve_description,
-            [item["cve"] for item in published],
-        ))
+    if compact:
+        descriptions = [None] * len(published)
+    else:
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            descriptions = list(executor.map(
+                cve_description,
+                [item["cve"] for item in published],
+            ))
 
     for item, description in zip(published, descriptions):
         cve = item["cve"]
@@ -293,15 +296,18 @@ def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=
             f"{cve_id} | 发布时间：{cve.get('published', '未知')} | {cvss_summary(cve)}",
             "已列入 CISA KEV：是" if item["is_kev"] else "已列入 CISA KEV：否",
             product_line,
-            description,
-            f"NVD 详情：https://nvd.nist.gov/vuln/detail/{cve_id}",
         ])
-        reference_links, omitted_count = cve_reference_links(cve)
-        if reference_links:
-            lines.append("厂商/补丁及其他参考链接：")
-            lines.extend(reference_links)
-            if omitted_count:
-                lines.append(f"另有 {omitted_count} 个参考链接，见 NVD 详情页。")
+        nvd_link = f"NVD 详情：https://nvd.nist.gov/vuln/detail/{cve_id}"
+        if compact:
+            lines.append(nvd_link)
+        else:
+            lines.extend([description, nvd_link])
+            reference_links, omitted_count = cve_reference_links(cve)
+            if reference_links:
+                lines.append("厂商/补丁及其他参考链接：")
+                lines.extend(reference_links)
+                if omitted_count:
+                    lines.append(f"另有 {omitted_count} 个参考链接，见 NVD 详情页。")
         lines.append("")
     message.set_content("\n".join(lines))
     return message
@@ -327,6 +333,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-email", action="store_true")
     parser.add_argument("--output-file")
+    parser.add_argument("--compact", action="store_true")
     args = parser.parse_args()
 
     recipient = None
@@ -351,7 +358,14 @@ def main():
         fetch_cves(start_time, end_time),
         kev_ids,
     )
-    message = build_message(vulnerabilities, start_time, end_time, recipient, sender)
+    message = build_message(
+        vulnerabilities,
+        start_time,
+        end_time,
+        recipient,
+        sender,
+        compact=args.compact,
+    )
 
     if args.no_email:
         if not args.output_file:
