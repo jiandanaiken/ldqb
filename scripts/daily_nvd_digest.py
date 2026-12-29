@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 import json
 import os
+import re
 import smtplib
 import ssl
 import sys
@@ -20,6 +21,11 @@ NVD_ENDPOINT = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 CISA_KEV_ENDPOINT = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 PAGE_SIZE = 2000
 MINIMUM_CVSS = 7.0
+MAX_COMPACT_DESCRIPTION_LENGTH = 300
+WINDOWS_RELATED_PATTERN = re.compile(
+    r"\b(?:windows(?:\s+(?:server|10|11|8|7|xp|vista|kernel|desktop))?|win32k?|win64)\b",
+    re.IGNORECASE,
+)
 TRANSLATION_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
 
 
@@ -138,19 +144,46 @@ def cvss_score(cve):
     return max(scores, default=None)
 
 
+def is_windows_related(vulnerability):
+    cve = vulnerability.get("cve", {})
+    descriptions = " ".join(
+        item.get("value", "")
+        for item in cve.get("descriptions", [])
+        if isinstance(item, dict)
+    )
+    if WINDOWS_RELATED_PATTERN.search(descriptions):
+        return True
+
+    for match in iter_cpe_matches(cve.get("configurations", [])):
+        criteria = match.get("criteria") or match.get("cpe23Uri", "")
+        parts = criteria.split(":")
+        if len(parts) < 5:
+            continue
+
+        vendor, product = parts[3:5]
+        target_sw = parts[10] if len(parts) > 10 else ""
+        normalized = " ".join((vendor, product, target_sw)).replace("_", " ").replace("-", " ")
+        if vendor.lower() == "microsoft" or WINDOWS_RELATED_PATTERN.search(normalized):
+            return True
+    return False
+
+
 def filter_relevant_vulnerabilities(vulnerabilities, kev_ids):
     filtered = []
     for vulnerability in vulnerabilities:
         cve = vulnerability.get("cve", {})
         score = cvss_score(cve)
         is_kev = cve.get("id") in kev_ids
-        if is_kev or (score is not None and score >= MINIMUM_CVSS):
-            filtered.append({
-                **vulnerability,
-                "affected_products": affected_products(vulnerability),
-                "cvss_score": score,
-                "is_kev": is_kev,
-            })
+        if not is_kev and (score is None or score < MINIMUM_CVSS):
+            continue
+        if not is_windows_related(vulnerability):
+            continue
+        filtered.append({
+            **vulnerability,
+            "affected_products": affected_products(vulnerability),
+            "cvss_score": score,
+            "is_kev": is_kev,
+        })
     return filtered
 
 
@@ -248,6 +281,30 @@ def cve_reference_links(cve, limit=5):
     return links[:limit], max(0, len(links) - limit)
 
 
+def cve_fix_links(cve, limit=2):
+    references = [
+        reference
+        for reference in cve.get("references", [])
+        if {"Patch", "Vendor Advisory"}.intersection(reference.get("tags", []))
+    ]
+    references.sort(key=lambda reference: "Patch" not in reference.get("tags", []))
+    links = []
+    seen = set()
+    for reference in references:
+        url = reference.get("url")
+        if url and url not in seen:
+            seen.add(url)
+            links.append(url)
+    return links[:limit]
+
+
+def compact_description(description):
+    description = " ".join(description.split())
+    if len(description) > MAX_COMPACT_DESCRIPTION_LENGTH:
+        return description[:MAX_COMPACT_DESCRIPTION_LENGTH].rstrip() + "…"
+    return description
+
+
 def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=None, compact=False):
     published = sorted(
         vulnerabilities,
@@ -267,22 +324,19 @@ def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=
         message["To"] = recipient
 
     lines = [
-        "以下为 NVD 在过去 24 小时内发布的各类产品漏洞，不限定 Windows 或 .NET。",
-        f"收录条件：CVSS ≥ {MINIMUM_CVSS:.1f}，或已列入 CISA KEV（已知遭利用漏洞目录）；按 KEV 优先、再按 CVSS 从高到低排序。",
+        "以下为 NVD 在过去 24 小时内发布的 Windows/Microsoft 相关漏洞。",
+        f"收录条件：CVSS ≥ {MINIMUM_CVSS:.1f}，或已列入 CISA KEV；并且 NVD 产品信息或漏洞描述明确关联 Windows。按 KEV 优先、再按 CVSS 从高到低排序。",
         f"统计时间：{start_time.isoformat()} 至 {end_time.isoformat()}。",
         f"漏洞数量：{len(published)} 个。",
         "",
     ]
     if not published:
-        lines.append("此时间段内没有满足 CVSS 阈值或 CISA KEV 条件的 CVE。")
-    if compact:
-        descriptions = [None] * len(published)
-    else:
-        with ThreadPoolExecutor(max_workers=8) as executor:
-            descriptions = list(executor.map(
-                cve_description,
-                [item["cve"] for item in published],
-            ))
+        lines.append("此时间段内没有符合 Windows 相关筛选条件的 CVE。")
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        descriptions = list(executor.map(
+            cve_description,
+            [item["cve"] for item in published],
+        ))
 
     for item, description in zip(published, descriptions):
         cve = item["cve"]
@@ -299,7 +353,14 @@ def build_message(vulnerabilities, start_time, end_time, recipient=None, sender=
         ])
         nvd_link = f"NVD 详情：https://nvd.nist.gov/vuln/detail/{cve_id}"
         if compact:
+            lines.append(f"漏洞简介：{compact_description(description)}")
             lines.append(nvd_link)
+            fix_links = cve_fix_links(cve)
+            if fix_links:
+                lines.append("修复补丁/厂商公告：")
+                lines.extend(fix_links)
+            else:
+                lines.append("修复补丁/厂商公告：NVD 未提供直接链接")
         else:
             lines.extend([description, nvd_link])
             reference_links, omitted_count = cve_reference_links(cve)
@@ -376,11 +437,11 @@ def main():
         }
         with open(args.output_file, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False)
-        print(f"已生成风险等级与 KEV 漏洞日报（{len(vulnerabilities)} 个漏洞），未发送邮件。")
+        print(f"已生成 Windows 相关漏洞日报（{len(vulnerabilities)} 个漏洞），未发送邮件。")
         return
 
     send_email(message, host, port, username, password)
-    print(f"已向 {recipient} 发送风险等级与 KEV 漏洞日报（{len(vulnerabilities)} 个漏洞）。")
+    print(f"已向 {recipient} 发送 Windows 相关漏洞日报（{len(vulnerabilities)} 个漏洞）。")
 
 
 if __name__ == "__main__":

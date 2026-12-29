@@ -4,12 +4,12 @@ import gzip
 from unittest import TestCase
 from unittest.mock import patch
 
-from scripts.daily_nvd_digest import build_message
+from scripts.daily_nvd_digest import build_message, filter_relevant_vulnerabilities
 
 
 class BuildMessageTests(TestCase):
-    @patch("scripts.daily_nvd_digest.cve_description", side_effect=AssertionError)
-    def test_compact_message_keeps_key_fields_without_long_details(self, _description):
+    @patch("scripts.daily_nvd_digest.cve_description", return_value="机器翻译中文简介")
+    def test_compact_message_keeps_summary_and_fix_links(self, _description):
         vulnerability = {
             "cve": {
                 "id": "CVE-2026-12345",
@@ -19,7 +19,11 @@ class BuildMessageTests(TestCase):
                         "cvssData": {"baseScore": 9.8, "baseSeverity": "CRITICAL"},
                     }],
                 },
-                "references": [{"url": "https://vendor.example/advisory"}],
+                "references": [
+                    {"url": "https://vendor.example/patch", "tags": ["Patch"]},
+                    {"url": "https://vendor.example/advisory", "tags": ["Vendor Advisory"]},
+                    {"url": "https://unrelated.example", "tags": ["Third Party Advisory"]},
+                ],
             },
             "is_kev": True,
             "cvss_score": 9.8,
@@ -38,8 +42,63 @@ class BuildMessageTests(TestCase):
         self.assertIn("CVSS 9.8", body)
         self.assertIn("已列入 CISA KEV：是", body)
         self.assertIn("Example Product", body)
+        self.assertIn("漏洞简介：机器翻译中文简介", body)
+        self.assertIn("https://vendor.example/patch", body)
+        self.assertIn("https://vendor.example/advisory", body)
         self.assertIn("https://nvd.nist.gov/vuln/detail/CVE-2026-12345", body)
-        self.assertNotIn("vendor.example", body)
+        self.assertNotIn("unrelated.example", body)
+
+    def test_filter_keeps_windows_cves_and_excludes_unrelated_products(self):
+        def vulnerability(cve_id, description, target_sw="*"):
+            return {
+                "cve": {
+                    "id": cve_id,
+                    "descriptions": [{"lang": "en", "value": description}],
+                    "metrics": {
+                        "cvssMetricV31": [{
+                            "cvssData": {"baseScore": 8.0, "baseSeverity": "HIGH"},
+                        }],
+                    },
+                    "configurations": [{
+                        "nodes": [{
+                            "cpeMatch": [{
+                                "vulnerable": True,
+                                "criteria": (
+                                    "cpe:2.3:a:vendor:app:1.0:*:*:*:*:"
+                                    f"{target_sw}:*:*"
+                                ),
+                            }],
+                        }],
+                    }],
+                },
+            }
+
+        windows_description = vulnerability(
+            "CVE-2026-10001",
+            "A vulnerability in an application affects Microsoft Windows.",
+        )
+        windows_target = vulnerability(
+            "CVE-2026-10002",
+            "A vulnerability in the application.",
+            target_sw="windows_11",
+        )
+        linux_only = vulnerability(
+            "CVE-2026-10003",
+            "A vulnerability in the application.",
+            target_sw="linux",
+        )
+        for item in (windows_description, windows_target, linux_only):
+            item["is_kev"] = False
+
+        filtered = filter_relevant_vulnerabilities(
+            [windows_description, windows_target, linux_only],
+            kev_ids=set(),
+        )
+
+        self.assertEqual(
+            [item["cve"]["id"] for item in filtered],
+            ["CVE-2026-10001", "CVE-2026-10002"],
+        )
 
     @patch("scripts.daily_nvd_digest.cve_description", return_value="Detailed description")
     def test_full_message_still_includes_descriptions_and_reference_links(self, _description):
@@ -64,7 +123,11 @@ class BuildMessageTests(TestCase):
         self.assertIn("Detailed description", body)
         self.assertIn("https://vendor.example/advisory", body)
 
-    def test_compact_digest_of_190_vulnerabilities_fits_dispatch_limit(self):
+    @patch("scripts.daily_nvd_digest.cve_description")
+    def test_compact_digest_of_190_vulnerabilities_fits_dispatch_limit(self, description):
+        description.side_effect = lambda cve: (
+            f"此漏洞可能影响 Windows 系统和相关组件，风险说明及影响细节见编号 {cve['id']}。"
+        )
         vulnerabilities = []
         for index in range(190):
             cve_id = f"CVE-2026-{index:05d}"
@@ -77,6 +140,11 @@ class BuildMessageTests(TestCase):
                             "cvssData": {"baseScore": 9.8, "baseSeverity": "CRITICAL"},
                         }],
                     },
+                    "descriptions": [{"lang": "en", "value": "Windows vulnerability"}],
+                    "references": [{
+                        "url": f"https://vendor.example/patch/{index}",
+                        "tags": ["Patch"],
+                    }],
                 },
                 "is_kev": index % 4 == 0,
                 "cvss_score": 9.8,
