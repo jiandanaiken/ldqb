@@ -100,6 +100,47 @@ class BuildMessageTests(TestCase):
             ["CVE-2026-10001", "CVE-2026-10002"],
         )
 
+    def test_filter_includes_qualifying_dotnet_framework_35_cves(self):
+        vulnerabilities = []
+        for index, score in enumerate((9.8, 8.1, 6.5)):
+            vulnerabilities.append({
+                "cve": {
+                    "id": f"CVE-2026-2000{index}",
+                    "descriptions": [{
+                        "lang": "en",
+                        "value": ".NET Framework vulnerability",
+                    }],
+                    "metrics": {
+                        "cvssMetricV31": [{
+                            "cvssData": {
+                                "baseScore": score,
+                                "baseSeverity": "HIGH" if score >= 7 else "MEDIUM",
+                            },
+                        }],
+                    },
+                    "configurations": [{
+                        "nodes": [{
+                            "cpeMatch": [{
+                                "vulnerable": True,
+                                "criteria": (
+                                    "cpe:2.3:a:microsoft:.net_framework:3.5:"
+                                    "*:*:*:*:*:*:*"
+                                ),
+                            }],
+                        }],
+                    }],
+                },
+            })
+        filtered = filter_relevant_vulnerabilities(
+            vulnerabilities,
+            kev_ids={vulnerabilities[2]["cve"]["id"]},
+        )
+
+        self.assertEqual(
+            [item["cve"]["id"] for item in filtered],
+            ["CVE-2026-20000", "CVE-2026-20001", "CVE-2026-20002"],
+        )
+
     @patch("scripts.daily_nvd_digest.cve_description", return_value="Detailed description")
     def test_full_message_still_includes_descriptions_and_reference_links(self, _description):
         vulnerability = {
